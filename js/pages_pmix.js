@@ -1542,7 +1542,54 @@ async function pmxAltLogChat(missInfo, pending, resolved) {
   if (box) { box.innerHTML = pmxChatBubbles(); box.scrollTop = box.scrollHeight; }
   await pmxChatPersist();
 }
-async function pmxFindAlt() {
+/* AI 查找替代的勾选列表：只查勾选的物料，减少 AI 请求量和 token 消耗 */
+function pmxAltPickHtml(infos) {
+  var rows = '';
+  for (var i = 0; i < infos.length; i++) {
+    var it = infos[i];
+    var meta = [];                                                    // 次要信息：类别 / 标称值 / 封装 / 安装 / 数量
+    if (it.cls) meta.push(it.cls);
+    if (it.v) meta.push(it.v);
+    if (it.pkg) meta.push(it.pkg);
+    if (it.mount) meta.push(it.mount);
+    if (it.model) meta.push(it.model);
+    meta.push('需要 ' + it.n + ' 个');
+    if (it.mis.length > 1) meta.push('合并 ' + it.mis.length + ' 项');   // 同元件合并的条数
+    rows += '<label class="alt-pick-row">' +
+      '<input type="checkbox" class="alt-pick-cb" value="' + it.id + '" checked onchange="pmxAltPickCount()" />' +
+      '<span class="alt-pick-name">' + escapeHtml(it.name || '未知') + '</span>' +
+      '<span class="alt-pick-meta">' + escapeHtml(meta.join(' · ')) + '</span>' +
+      '</label>';
+  }
+  return '<div class="form-hint" style="margin-bottom:10px">勾选要查找替代的物料（默认全选）。少选几项能减少 AI 请求、节省 token。</div>' +
+    '<div class="alt-pick-list" id="pmx-alt-pick">' + rows + '</div>';
+}
+
+/* 勾选框：全选 / 全不选 */
+function pmxAltPickAll(on) {
+  var cbs = document.querySelectorAll('#pmx-alt-pick .alt-pick-cb');
+  for (var i = 0; i < cbs.length; i++) cbs[i].checked = on;           // 逐个设置
+  pmxAltPickCount();                                                  // 更新按钮上的数量
+}
+
+/* 勾选框：实时更新"开始查找（N）"上的数量 */
+function pmxAltPickCount() {
+  var n = document.querySelectorAll('#pmx-alt-pick .alt-pick-cb:checked').length;
+  var btn = $('#pmx-alt-go');
+  if (btn) { btn.textContent = '开始查找（' + n + '）'; btn.disabled = !n; }
+}
+
+/* 勾选框：确认后只把勾选的元件组交给 AI 查找 */
+async function pmxAltPickGo() {
+  var cbs = document.querySelectorAll('#pmx-alt-pick .alt-pick-cb');
+  var ids = [];
+  for (var i = 0; i < cbs.length; i++) { if (cbs[i].checked) ids.push(parseInt(cbs[i].value, 10)); }
+  if (!ids.length) { toast('请至少勾选一项物料', 'warn'); return; }    // 一个都没选
+  closeModal();                                                       // 关掉勾选框
+  await pmxFindAlt(ids);                                              // 带上勾选项重新进入查找流程
+}
+
+async function pmxFindAlt(selIds) {
   var plan = PMX.plan;
   /* 只对还没采用替代的缺失物料查找（记下它在 plan.missing 里的下标，供整组采用用） */
   var pending = [];
@@ -1577,10 +1624,26 @@ async function pmxFindAlt() {
     missInfo[gi].n += (ms0.n || 1);                                               // 数量累加
   }
 
+  /* 还没勾选要查哪些：先弹选择框，避免每次都把全部缺料拿去问 AI、白白消耗 token */
+  if (!selIds) {
+    openModal('AI 查找替代', pmxAltPickHtml(missInfo),
+      '<button class="btn btn-outline" onclick="pmxAltPickAll(true)">全选</button>' +
+      '<button class="btn btn-outline" onclick="pmxAltPickAll(false)">全不选</button>' +
+      '<span style="flex:1"></span>' +
+      '<button class="btn" onclick="closeModal()">取消</button>' +
+      '<button class="btn btn-primary" id="pmx-alt-go" onclick="pmxAltPickGo()">开始查找（' + missInfo.length + '）</button>',
+      true);
+    return;
+  }
+
+  /* 只保留用户勾选的元件组（id 不变，后面按 #编号 回填仍然对得上） */
+  var chosen = missInfo.filter(function (it) { return selIds.indexOf(it.id) >= 0; });
+  if (!chosen.length) { toast('请至少勾选一项物料', 'warn'); return; }
+
   /* 仓库候选：按"类别族"预筛，只把同族物料交给 AI，既省 token 又避免跨类别乱替 */
   var famSet = {}, hasUnknownFam = false;
-  for (var fi = 0; fi < missInfo.length; fi++) {
-    var _fam = pmxCatFamily([missInfo[fi].cls, missInfo[fi].name, missInfo[fi].model, missInfo[fi].v].join(' '));
+  for (var fi = 0; fi < chosen.length; fi++) {                    // 只按勾选项的类别族筛仓库
+    var _fam = pmxCatFamily([chosen[fi].cls, chosen[fi].name, chosen[fi].model, chosen[fi].v].join(' '));
     if (_fam) famSet[_fam] = 1; else hasUnknownFam = true;
   }
   var allMats = State.materials.filter(function (m) { return !m.deleted && m.stock > 0; });
@@ -1610,15 +1673,15 @@ async function pmxFindAlt() {
   }
 
   var BATCH = 10;
-  var estMin = Math.ceil(Math.ceil(missInfo.length / BATCH) * 2.5);   /* 串行每批约 2.5 分钟（实测），按批数估算 */
-  openModal('AI 查找替代', '<div style="padding:20px;text-align:center;color:var(--text-sub)">正在让 AI 对照仓库找替代……<div style="margin-top:12px;font-size:13px;color:var(--text-sub)">共 ' + missInfo.length + ' 种缺失（已按元件合并），预计约 ' + estMin + ' 分钟（每批 10 条约 2-3 分钟），关闭弹窗可随时中止</div></div>', null, true);
+  var estMin = Math.ceil(Math.ceil(chosen.length / BATCH) * 2.5);   /* 串行每批约 2.5 分钟（实测），按批数估算 */
+  openModal('AI 查找替代', '<div style="padding:20px;text-align:center;color:var(--text-sub)">正在让 AI 对照仓库找替代……<div style="margin-top:12px;font-size:13px;color:var(--text-sub)">共 ' + chosen.length + ' 种缺失（已按元件合并，只查勾选项），预计约 ' + estMin + ' 分钟（每批 10 条约 2-3 分钟），关闭弹窗可随时中止</div></div>', null, true);
   window._aiAbort = false;                                         // 重置中止标志（须在 openModal 之后）
-  var batches = Math.ceil(missInfo.length / BATCH), done = 0, all = [];
+  var batches = Math.ceil(chosen.length / BATCH), done = 0, all = [];
   for (var b0 = 0; b0 < batches; b0++) {
     if (window._aiAbort) break;                                   // 弹窗被关闭，中止
     var mb = $('.modal-body');
-    if (mb) mb.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-sub)">正在让 AI 对照仓库找替代（已完成 ' + done + '/' + batches + ' 批，共 ' + missInfo.length + ' 种）……<div style="margin-top:12px;font-size:13px;color:var(--text-sub)">关闭弹窗可随时中止</div></div>';
-    var chunk = missInfo.slice(b0 * BATCH, (b0 + 1) * BATCH);
+    if (mb) mb.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-sub)">正在让 AI 对照仓库找替代（已完成 ' + done + '/' + batches + ' 批，共 ' + chosen.length + ' 种）……<div style="margin-top:12px;font-size:13px;color:var(--text-sub)">关闭弹窗可随时中止</div></div>';
+    var chunk = chosen.slice(b0 * BATCH, (b0 + 1) * BATCH);
     var missLines = chunk.map(function (it) {                     // 把缺料的完整信息都给 AI（识别字段 + 原表整行）
       var ps = ['名称:' + (it.name || '未知')];
       if (it.cls) ps.push('类别:' + it.cls);
