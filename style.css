@@ -519,7 +519,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; } /* 表�
 /* --- 分页 --- */
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; flex-wrap: wrap; } /* 分页条 */
 .pager .p-info { font-size: 12.5px; color: var(--text-sub); }              /* 分页信息 */
-.pager .p-btns { display: flex; gap: 6px; }                                 /* 按钮组 */
+.pager .p-btns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; } /* 按钮组（页码多时自动换行） */
+.pager .p-num { min-width: 32px; text-align: center; padding-left: 8px; padding-right: 8px; } /* 页码按钮：保证数字居中 */
+.pager .p-num.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; } /* 当前页：主色高亮 */
+.pager .p-num.active:hover { background: var(--primary-dark); border-color: var(--primary-dark); } /* 当前页悬停 */
+.pager .p-dots { font-size: 12.5px; color: var(--text-sub); padding: 0 2px; } /* 省略号 */
 
 /* --- 时间线（历史追溯） --- */
 .timeline { position: relative; padding-left: 24px; }                       /* 左侧留出竖线位置 */
@@ -567,11 +571,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; } /* 表�
 /* --- 模态弹窗 --- */
 .modal-mask {                                                   /* 弹窗遮罩层 */
   position: fixed; inset: 0; background: rgba(15,23,42,.55); z-index: 200;
-  display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow-y: auto;
+  /* 顶部留出顶栏高度：窄屏/手机下遮罩从 0 开始，不加这段会盖住右上角的同步状态和日间/夜间按钮 */
+  display: flex; align-items: flex-start; justify-content: center; padding: calc(var(--topbar-h) + 16px) 16px 40px; overflow-y: auto;
 }
 /* 桌面端：遮罩避开侧边栏和顶栏，开着弹窗也能点侧边栏切页（弹窗自动挂起、回到原页自动恢复） */
 @media (min-width: 768px) {
-  .modal-mask { left: var(--sidebar-w); top: var(--topbar-h); }
+  .modal-mask { left: var(--sidebar-w); top: var(--topbar-h); padding-top: 40px; }  /* 桌面端保持原有下移距离 */
   body.sb-collapsed .modal-mask { left: 0; }                    /* 收起侧栏：遮罩横向占满整个页面，卡片居中区域同步变大 */
 }
 .modal {                                                        /* 弹窗主体 */
@@ -599,7 +604,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; } /* 表�
 @keyframes modalIn { from { opacity: 0; transform: translateY(-12px) scale(.97); } to { opacity: 1; transform: none; } } /* 弹窗进入动画 */
 
 /* --- Toast 轻提示 --- */
-.toast-wrap { position: fixed; top: 18px; right: 18px; z-index: 300; display: flex; flex-direction: column; gap: 10px; } /* 提示容器 */
+.toast-wrap { position: fixed; top: calc(var(--topbar-h) + 12px); right: 18px; z-index: 300; display: flex; flex-direction: column; gap: 10px; } /* 提示容器：放到顶栏下方，避免挡住同步状态 / 日间夜间按钮 */
 .toast {                                                         /* 单条提示 */
   background: var(--bg-card); color: var(--text); border-radius: 10px; box-shadow: var(--shadow-lg);
   padding: 12px 18px; font-size: 13.5px; display: flex; align-items: center; gap: 10px;

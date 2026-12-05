@@ -1109,6 +1109,16 @@ async function importMaterialsCSV(input) {
       /* 确认弹窗 */
       var ok = await confirmBox('解析完成：新增 ' + addCount + ' 条，更新 ' + updCount + ' 条，库存调整 ' + adjustCount + ' 条。\n确定执行导入吗？', '导入');  // 确认
       if (!ok) { input.value = ''; return; }                                                              // 取消
+      /* 导入用到的分类（含表格里自定义的）同步进分类树：物料库筛选、系统设置 → 分类管理立刻能看到 */
+      var seenCat = {};                                                                                     // 已经处理过的分类组合
+      for (var tc = 0; tc < toPut.length; tc++) {                                                           // 遍历待入库物料
+        var cc = String(toPut[tc].cat || '其他').trim() || '其他';                                            // 母分类
+        var cs = String(toPut[tc].sub || '').trim();                                                        // 子分类
+        var ck = cc + '/' + cs;                                                                             // 组合去重键
+        if (seenCat[ck]) continue;                                                                          // 处理过就跳过
+        seenCat[ck] = true;                                                                                 // 标记已处理
+        await ensureCustomCat(cc, cs);                                                                      // 写进分类树并持久化
+      }
       await DB.bulkPut('materials', toPut);                                                                // 批量写物料
       if (toRec.length > 0) await DB.bulkPut('records', toRec);                                            // 批量写调整记录
       await Log.add('导入物料CSV', '新增' + addCount + ' 更新' + updCount);                                  // 日志

@@ -129,7 +129,100 @@ async function pageDashboard() {
 var MatState = { q: '', pkg: '', loc: '', cat: '', sub: '', tag: '', sort: 'locNo', sortDir: 'asc', page: 1, pageSize: 15, showAllTags: false };
 
 async function pageMaterials() {
-  /* 单价已全员可见，无需角色分支 */
+  /* 记录刷新前搜索框是否有焦点、光标在哪：整页重绘会把输入框换成新的，需要把焦点和光标还回去 */
+  var searchHadFocus = !!(document.activeElement && document.activeElement.id === 'mat-q');
+  var searchCaret = searchHadFocus ? document.activeElement.selectionStart : -1;
+  /* 封装下拉选项（从物料聚合） */
+  var pkgSet = {};                                                // 封装去重集合
+  for (var pk = 0; pk < State.materials.length; pk++) {          // 遍历物料
+    if (State.materials[pk].pkg) pkgSet[State.materials[pk].pkg] = 1;  // 收集
+  }
+  var pkgOpts = '<option value="">全部封装</option>';            // 默认项
+  for (var pk2 in pkgSet) pkgOpts += '<option value="' + escapeHtml(pk2) + '"' + (MatState.pkg === pk2 ? ' selected' : '') + '>' + escapeHtml(pk2) + '</option>';
+  /* 存放位置下拉固定四项：全部位置 / 货柜 / 货架 / 其他（其他=自定义位置） */
+  var locOpts = '<option value="">全部位置</option>' +
+    '<option value="货柜"' + (MatState.loc === '货柜' ? ' selected' : '') + '>货柜</option>' +
+    '<option value="货架"' + (MatState.loc === '货架' ? ' selected' : '') + '>货架</option>' +
+    '<option value="其他"' + (MatState.loc === '其他' ? ' selected' : '') + '>其他</option>';
+  /* 母分类下拉选项 */
+  var catOpts = '<option value="">全部母类</option>';            // 默认项
+  for (var c = 0; c < CAT_TREE.length; c++) {                     // 遍历分类树
+    catOpts += '<option value="' + escapeHtml(CAT_TREE[c].name) + '"' + (MatState.cat === CAT_TREE[c].name ? ' selected' : '') + '>' + escapeHtml(CAT_TREE[c].name) + '</option>';
+  }
+  /* 子分类下拉选项（跟随母分类） */
+  var subOpts = '<option value="">全部子类</option>';            // 默认项
+  if (MatState.cat) {                                             // 已选母分类
+    for (var s2 = 0; s2 < CAT_TREE.length; s2++) {                // 找到该母分类
+      if (CAT_TREE[s2].name === MatState.cat) {                   // 匹配
+        var subs = CAT_TREE[s2].subs;                             // 子分类数组
+        for (var sb = 0; sb < subs.length; sb++) {                // 生成选项
+          subOpts += '<option value="' + escapeHtml(subs[sb]) + '"' + (MatState.sub === subs[sb] ? ' selected' : '') + '>' + escapeHtml(subs[sb]) + '</option>';
+        }
+        break;                                                    // 找到就停
+      }
+    }
+  }
+
+  /* 面包屑：只有选了分类才显示（否则和页头标题重复） */
+  var crumb = (MatState.cat || MatState.sub)
+    ? '<div class="breadcrumb"><a onclick="gotoPage(\'materials\')">物料库</a>' +
+      (MatState.cat ? ' › <a onclick="filterByCat(\'' + escapeHtml(MatState.cat) + '\')">' + escapeHtml(MatState.cat) + '</a>' : '') +
+      (MatState.sub ? ' › <span class="cur">' + escapeHtml(MatState.sub) + '</span>' : '') +
+      '</div>'
+    : '';
+
+  /* 输出页面骨架：页头 + 工具栏（搜索框在这里） + 结果容器。
+     关键设计：搜索输入时只刷新 #mat-results（表格/分页/标签栏），
+     工具栏的 DOM 永远不替换，拼音输入法就不会被打断。 */
+  $('#page').innerHTML =
+    '<div class="page-head">' +
+      '<div><div class="page-title">物料库</div><div class="page-desc">支持中文 / 拼音 / 型号 / 丝印 / 别称 / 用途描述模糊搜索</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn btn-outline" onclick="openPhotoRecog()">' + ICONS.image + '图片识别</button>' +  // 图片识别：AI 看图自动填登记表
+        (Auth.can('manage') ? '<button class="btn btn-outline" onclick="exportMaterialsCSV()">' + ICONS.database + '导出 Excel</button>' : '') +
+        (Auth.can('manage') ? '<button class="btn btn-primary" onclick="openMaterialForm(\'\')">' + ICONS.plus + '新增物料</button>' : '') +
+      '</div>' +
+    '</div>' +
+    crumb +
+    '<div class="card">' +
+      /* 搜索与筛选工具栏（搜索时绝不重绘这一块） */
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">' +
+        '<div style="flex:1 1 180px;min-width:150px;position:relative">' +
+          '<input class="input" id="mat-q" placeholder="搜索名称 / 型号 / 丝印 / 封装 / 位置…" value="' + escapeHtml(MatState.q) + '" oninput="onMatSearch(this.value)" oncompositionstart="mfSearchCompStart()" oncompositionend="mfSearchCompEnd(this.value)" />' +
+        '</div>' +
+        '<select class="select" style="width:105px" id="mat-pkg" onchange="filterByPkg(this.value)">' + pkgOpts + '</select>' +
+        '<select class="select" style="width:110px" id="mat-loc" onchange="filterByLoc(this.value)">' + locOpts + '</select>' +
+        '<select class="select" style="width:120px" id="mat-cat" onchange="filterByCat(this.value)">' + catOpts + '</select>' +
+        '<select class="select" style="width:112px" id="mat-sub" onchange="filterBySub(this.value)">' + subOpts + '</select>' +
+        '<select class="select" style="width:130px" onchange="MatState.sort=this.value;MatState.page=1;pageMaterials()">' +
+          '<option value="locNo"' + (MatState.sort === 'locNo' ? ' selected' : '') + '>按位置编号排序</option>' +
+          '<option value="stock"' + (MatState.sort === 'stock' ? ' selected' : '') + '>按库存排序</option>' +
+          '<option value="price"' + (MatState.sort === 'price' ? ' selected' : '') + '>按单价排序</option>' +
+          '<option value="time"' + (MatState.sort === 'time' ? ' selected' : '') + '>按照更新时间排序</option>' +
+        '</select>' +
+        '<button class="btn btn-primary" style="padding:0 16px;height:38px;font-size:13.5px;font-weight:600;white-space:nowrap" onclick="toggleSortDir()" title="切换正序 / 倒序">' + (MatState.sortDir === 'desc' ? '降序 ↓' : '升序 ↑') + '</button>' +
+      '</div>' +
+      (!isAdminNow() ? '<div class="form-hint" style="margin-bottom:10px">🔒 普通成员只能查看自己<b>做过有效出入库</b>（数量不能为 0）的物料位置，解锁后 <b>10 分钟</b>内有效。</div>' : '') +
+      /* 结果区：标签栏 + 表格 + 分页（搜索/翻页/点标签时单独刷新这里） */
+      '<div id="mat-results"></div>' +
+    '</div>';
+
+  renderMatResults();                                             // 填充结果区
+
+  /* 恢复搜索框焦点与光标：只要刷新前正在输入，就还给新输入框（清空内容后也要保持选中） */
+  var qInput = $('#mat-q');                                       // 搜索框
+  if (qInput && searchHadFocus) {                                 // 刷新前光标在搜索框里
+    qInput.focus();                                               // 重新聚焦
+    var caretPos = searchCaret >= 0 ? Math.min(searchCaret, qInput.value.length) : qInput.value.length;  // 尽量回到原来的光标位置
+    qInput.setSelectionRange(caretPos, caretPos);                 // 恢复光标，避免跳到最前面
+  }
+}
+
+/* 刷新物料库的结果区（标签栏 + 表格 + 分页）：搜索时只替换这一块，
+   不动工具栏里的搜索框，保证拼音输入法拼写过程中输入框元素始终是同一个 */
+function renderMatResults() {
+  var box = $('#mat-results');                                    // 结果区容器
+  if (!box) { pageMaterials(); return; }                           // 不在物料库页：走整页渲染兜底
   /* 按筛选条件搜索 */
   var list = Search.query(MatState.q);                          // 先按关键词模糊搜索
   if (MatState.pkg) {                                           // 选择了封装
@@ -204,36 +297,6 @@ async function pageMaterials() {
     rows = '<tr><td colspan="8"><div class="empty"><div class="e-ico">' + ICONS.box + '</div>没有找到物料<br><span style="font-size:12px">试试换个关键词，或点击"新增物料"</span></div></td></tr>';
   }
 
-  /* 封装下拉选项（从物料聚合） */
-  var pkgSet = {};                                                // 封装去重集合
-  for (var pk = 0; pk < State.materials.length; pk++) {          // 遍历物料
-    if (State.materials[pk].pkg) pkgSet[State.materials[pk].pkg] = 1;  // 收集
-  }
-  var pkgOpts = '<option value="">全部封装</option>';            // 默认项
-  for (var pk2 in pkgSet) pkgOpts += '<option value="' + escapeHtml(pk2) + '"' + (MatState.pkg === pk2 ? ' selected' : '') + '>' + escapeHtml(pk2) + '</option>';
-  /* 存放位置下拉固定四项：全部位置 / 货柜 / 货架 / 其他（其他=自定义位置） */
-  var locOpts = '<option value="">全部位置</option>' +
-    '<option value="货柜"' + (MatState.loc === '货柜' ? ' selected' : '') + '>货柜</option>' +
-    '<option value="货架"' + (MatState.loc === '货架' ? ' selected' : '') + '>货架</option>' +
-    '<option value="其他"' + (MatState.loc === '其他' ? ' selected' : '') + '>其他</option>';
-  /* 母分类下拉选项 */
-  var catOpts = '<option value="">全部母类</option>';            // 默认项
-  for (var c = 0; c < CAT_TREE.length; c++) {                     // 遍历分类树
-    catOpts += '<option value="' + escapeHtml(CAT_TREE[c].name) + '"' + (MatState.cat === CAT_TREE[c].name ? ' selected' : '') + '>' + escapeHtml(CAT_TREE[c].name) + '</option>';
-  }
-  /* 子分类下拉选项（跟随母分类） */
-  var subOpts = '<option value="">全部子类</option>';            // 默认项
-  if (MatState.cat) {                                             // 已选母分类
-    for (var s2 = 0; s2 < CAT_TREE.length; s2++) {                // 找到该母分类
-      if (CAT_TREE[s2].name === MatState.cat) {                   // 匹配
-        var subs = CAT_TREE[s2].subs;                             // 子分类数组
-        for (var sb = 0; sb < subs.length; sb++) {                // 生成选项
-          subOpts += '<option value="' + escapeHtml(subs[sb]) + '"' + (MatState.sub === subs[sb] ? ' selected' : '') + '>' + escapeHtml(subs[sb]) + '</option>';
-        }
-        break;                                                    // 找到就停
-      }
-    }
-  }
   /* 全部标签聚合（供标签筛选） */
   var tagSet = {};                                                // 标签去重集合
   for (var tg = 0; tg < State.materials.length; tg++) {           // 遍历物料
@@ -257,77 +320,87 @@ async function pageMaterials() {
     tagChips += '<span class="tag-chip" style="outline:2px solid var(--primary)" onclick="filterByTag(\'' + escapeHtml(MatState.tag) + '\')">' + escapeHtml(MatState.tag) + '</span> ';  // 补显出来
   }
   if (tagEntries.length > TAG_LIMIT) {                            // 还有被折叠的标签
-    tagChips += '<span class="tag-chip" style="opacity:.75" onclick="MatState.showAllTags=!MatState.showAllTags;pageMaterials()">' + (showAll ? '收起 ↑' : '更多 ' + (tagEntries.length - TAG_LIMIT) + ' ↓') + '</span> ';  // 展开/收起
+    tagChips += '<span class="tag-chip" style="opacity:.75" onclick="MatState.showAllTags=!MatState.showAllTags;renderMatResults()">' + (showAll ? '收起 ↑' : '更多 ' + (tagEntries.length - TAG_LIMIT) + ' ↓') + '</span> ';  // 展开/收起
   }
 
-  /* 面包屑：只有选了分类才显示（否则和页头标题重复） */
-  var crumb = (MatState.cat || MatState.sub)
-    ? '<div class="breadcrumb"><a onclick="gotoPage(\'materials\')">物料库</a>' +
-      (MatState.cat ? ' › <a onclick="filterByCat(\'' + escapeHtml(MatState.cat) + '\')">' + escapeHtml(MatState.cat) + '</a>' : '') +
-      (MatState.sub ? ' › <span class="cur">' + escapeHtml(MatState.sub) + '</span>' : '') +
-      '</div>'
-    : '';
+  /* 页码按钮：常见网页样式，1 … 4 5 6 … 10（当前页高亮） */
+  var pagerNums = '';
+  var pageList = matPagerNumbers(MatState.page, totalPages);          // 需要展示的页码（含省略号）
+  for (var pi = 0; pi < pageList.length; pi++) {
+    var pv = pageList[pi];                                            // 当前项：页码数字或 '...'
+    if (pv === '...') {                                               // 省略号不生成按钮
+      pagerNums += '<span class="p-dots">…</span>';
+    } else {
+      pagerNums += '<button class="btn btn-sm p-num' + (pv === MatState.page ? ' active' : '') + '" onclick="matGoPage(' + pv + ')">' + pv + '</button>';
+    }
+  }
 
-  /* 输出页面 */
-  $('#page').innerHTML =
-    '<div class="page-head">' +
-      '<div><div class="page-title">物料库</div><div class="page-desc">支持中文 / 拼音 / 型号 / 丝印 / 别称 / 用途描述模糊搜索</div></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-        '<button class="btn btn-outline" onclick="openPhotoRecog()">' + ICONS.image + '图片识别</button>' +  // 图片识别：AI 看图自动填登记表
-        (Auth.can('manage') ? '<button class="btn btn-outline" onclick="exportMaterialsCSV()">' + ICONS.database + '导出 Excel</button>' : '') +
-        (Auth.can('manage') ? '<button class="btn btn-primary" onclick="openMaterialForm(\'\')">' + ICONS.plus + '新增物料</button>' : '') +
-      '</div>' +
-    '</div>' +
-    crumb +
-    '<div class="card">' +
-      /* 搜索与筛选工具栏 */
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">' +
-        '<div style="flex:1 1 180px;min-width:150px;position:relative">' +
-          '<input class="input" id="mat-q" placeholder="搜索名称 / 型号 / 丝印 / 封装 / 位置…" value="' + escapeHtml(MatState.q) + '" oninput="onMatSearch(this.value)" />' +
-        '</div>' +
-        '<select class="select" style="width:105px" id="mat-pkg" onchange="filterByPkg(this.value)">' + pkgOpts + '</select>' +
-        '<select class="select" style="width:110px" id="mat-loc" onchange="filterByLoc(this.value)">' + locOpts + '</select>' +
-        '<select class="select" style="width:120px" id="mat-cat" onchange="filterByCat(this.value)">' + catOpts + '</select>' +
-        '<select class="select" style="width:112px" id="mat-sub" onchange="filterBySub(this.value)">' + subOpts + '</select>' +
-        '<select class="select" style="width:130px" onchange="MatState.sort=this.value;MatState.page=1;pageMaterials()">' +
-          '<option value="locNo"' + (MatState.sort === 'locNo' ? ' selected' : '') + '>按位置编号排序</option>' +
-          '<option value="stock"' + (MatState.sort === 'stock' ? ' selected' : '') + '>按库存排序</option>' +
-          '<option value="price"' + (MatState.sort === 'price' ? ' selected' : '') + '>按单价排序</option>' +
-          '<option value="time"' + (MatState.sort === 'time' ? ' selected' : '') + '>按照更新时间排序</option>' +
-        '</select>' +
-        '<button class="btn btn-primary" style="padding:0 16px;height:38px;font-size:13.5px;font-weight:600;white-space:nowrap" onclick="toggleSortDir()" title="切换正序 / 倒序">' + (MatState.sortDir === 'desc' ? '降序 ↓' : '升序 ↑') + '</button>' +
-      '</div>' +
-      /* 标签栏 + 清除按钮同一行：左标签、右清除；没有任何筛选时整行不渲染，界面更干净 */
-      (function () {
-        var hasFilter = !!(MatState.q || MatState.pkg || MatState.loc || MatState.cat || MatState.sub || MatState.tag);  // 是否有生效的筛选
-        if (!tagChips && !hasFilter) return '';                                       // 无标签也无筛选：不占空间
-        return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-          (tagChips ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:12px;color:var(--text-sub)">按标签筛选：</span>' + tagChips + '</div>' : '<span></span>') +
-          (hasFilter ? '<button class="btn-clear" onclick="matClearAll()">' + ICONS.close + '清除筛选</button>' : '') +
-        '</div>';
-      })() +
-      (!isAdminNow() ? '<div class="form-hint" style="margin-bottom:10px">🔒 普通成员只能查看自己<b>做过有效出入库</b>（数量不能为 0）的物料位置，解锁后 <b>10 分钟</b>内有效。</div>' : '') +
-      /* 表格 */
-      '<div class="table-wrap"><table class="tbl">' +
-        '<thead><tr><th>位置</th><th>名称 / 型号</th><th>封装</th><th>类别</th><th>标签</th><th>库存</th><th>单价</th><th>操作</th></tr></thead>' +
-        '<tbody>' + rows + '</tbody>' +
-      '</table></div>' +
-      /* 分页 */
-      '<div class="pager">' +
-        '<span class="p-info">共 ' + total + ' 种物料 · 第 ' + MatState.page + ' / ' + totalPages + ' 页</span>' +
-        '<div class="p-btns">' +
-          '<button class="btn btn-sm" ' + (MatState.page <= 1 ? 'disabled' : '') + ' onclick="MatState.page--;pageMaterials()">上一页</button>' +
-          '<button class="btn btn-sm" ' + (MatState.page >= totalPages ? 'disabled' : '') + ' onclick="MatState.page++;pageMaterials()">下一页</button>' +
-        '</div>' +
+  /* 输出结果区 */
+  box.innerHTML =
+    /* 标签栏 + 清除按钮同一行：左标签、右清除；没有任何筛选时整行不渲染，界面更干净 */
+    (function () {
+      var hasFilter = !!(MatState.q || MatState.pkg || MatState.loc || MatState.cat || MatState.sub || MatState.tag);  // 是否有生效的筛选
+      if (!tagChips && !hasFilter) return '';                                       // 无标签也无筛选：不占空间
+      return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
+        (tagChips ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:12px;color:var(--text-sub)">按标签筛选：</span>' + tagChips + '</div>' : '<span></span>') +
+        (hasFilter ? '<button class="btn-clear" onclick="matClearAll()">' + ICONS.close + '清除筛选</button>' : '') +
+      '</div>';
+    })() +
+    /* 表格 */
+    '<div class="table-wrap"><table class="tbl">' +
+      '<thead><tr><th>位置</th><th>名称 / 型号</th><th>封装</th><th>类别</th><th>标签</th><th>库存</th><th>单价</th><th>操作</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody>' +
+    '</table></div>' +
+    /* 分页 */
+    '<div class="pager">' +
+      '<span class="p-info">共 ' + total + ' 种物料 · 第 ' + MatState.page + ' / ' + totalPages + ' 页</span>' +
+      '<div class="p-btns">' +
+        '<button class="btn btn-sm" ' + (MatState.page <= 1 ? 'disabled' : '') + ' onclick="matGoPage(' + (MatState.page - 1) + ')">上一页</button>' +
+        pagerNums +
+        '<button class="btn btn-sm" ' + (MatState.page >= totalPages ? 'disabled' : '') + ' onclick="matGoPage(' + (MatState.page + 1) + ')">下一页</button>' +
+        /* 页码跳转：输入页码后回车或点"跳转" */
+        '<span style="font-size:12.5px;color:var(--text-sub);margin-left:6px">跳至</span>' +
+        '<input class="input" id="mat-page-jump" type="number" min="1" max="' + totalPages + '" value="' + MatState.page + '" style="width:64px;height:30px;text-align:center;padding:0 4px" onkeydown="if(event.keyCode===13){event.preventDefault();matJumpPage();}" />' +
+        '<span style="font-size:12.5px;color:var(--text-sub)">页</span>' +
+        '<button class="btn btn-sm" onclick="matJumpPage()">跳转</button>' +
       '</div>' +
     '</div>';
+}
 
-  /* 恢复搜索框光标到末尾（输入时重渲染导致光标丢失的修补） */
-  var qInput = $('#mat-q');                                       // 搜索框
-  if (qInput && document.activeElement !== qInput && MatState.q) {  // 之前正在输入
-    qInput.focus();                                               // 聚焦
-    qInput.setSelectionRange(qInput.value.length, qInput.value.length);  // 光标移到末尾
+/* 计算要展示的页码：总页数少时全列出，多时用省略号收窄（如 1 … 4 5 6 … 20） */
+function matPagerNumbers(cur, total) {
+  var arr = [];                                                    // 页码数组（'...' 表示省略号）
+  if (total <= 7) {                                                // 7 页以内：全部列出
+    for (var i = 1; i <= total; i++) arr.push(i);
+    return arr;
   }
+  arr.push(1);                                                     // 始终显示第一页
+  var startNo = Math.max(2, cur - 1);                              // 当前页前一页
+  var endNo = Math.min(total - 1, cur + 1);                        // 当前页后一页
+  if (startNo > 2) arr.push('...');                                // 第一页和当前区间之间省略
+  for (var j = startNo; j <= endNo; j++) arr.push(j);              // 当前页及相邻页
+  if (endNo < total - 1) arr.push('...');                          // 当前区间和最后一页之间省略
+  arr.push(total);                                                 // 始终显示最后一页
+  return arr;
+}
+
+/* 跳到指定页码：越界自动纠正后刷新列表 */
+function matGoPage(p) {
+  var v = parseInt(p, 10);                                         // 目标页码
+  if (!v || v < 1) v = 1;                                          // 非数字或小于 1：回第一页
+  MatState.page = v;                                               // 写入当前页（渲染时会自动纠正越界）
+  renderMatResults();                                              // 只刷新结果区（不动搜索框）
+}
+
+/* 输入框跳页：读取页码，限制在 1~总页数 之间后刷新列表 */
+function matJumpPage() {
+  var el = $('#mat-page-jump');                                    // 页码输入框
+  if (!el) return;                                                 // 不在列表页就不处理
+  var maxPage = parseInt(el.getAttribute('max'), 10) || 1;         // 总页数（渲染时写在 max 上）
+  var v = parseInt(el.value, 10);                                  // 用户输入的页码
+  if (!v || v < 1) v = 1;                                          // 非数字或小于 1：回第一页
+  if (v > maxPage) v = maxPage;                                    // 超过总页数：取最后一页
+  matGoPage(v);                                                    // 交给统跳页函数处理
 }
 
 /* 清除所有排序筛选：搜索词 + 全部筛选 + 排序恢复默认 */
@@ -338,11 +411,25 @@ function matClearAll() {
 }
 
 /* 搜索框输入（防抖后刷新列表） */
+var MF_SEARCH_COMPOSING = false;                                    // 正在用拼音输入法打字（拼写未上屏）
+
 var onMatSearch = debounce(function (val) {
-  MatState.q = val;                                               // 保存关键词
-  MatState.page = 1;                                              // 回到第一页
-  pageMaterials();                                                // 重新渲染
+  if (MF_SEARCH_COMPOSING) return;                                  // 拼音还没上屏：先不刷新，避免重绘打断输入法
+  MatState.q = val;                                                 // 保存关键词
+  MatState.page = 1;                                                // 回到第一页
+  renderMatResults();                                               // 只刷新结果区（工具栏/搜索框不动，拼音不会被打断）
 }, 250);
+
+/* 拼音输入开始：暂停列表刷新 */
+function mfSearchCompStart() {
+  MF_SEARCH_COMPOSING = true;                                       // 标记输入法正在拼写
+}
+
+/* 拼音输入结束（选词上屏）：补一次搜索 */
+function mfSearchCompEnd(val) {
+  MF_SEARCH_COMPOSING = false;                                      // 拼写结束
+  onMatSearch(val || '');                                           // 按上屏后的内容刷新
+}
 
 /* 按母分类筛选 */
 function filterByCat(cat) {
@@ -363,7 +450,7 @@ function filterBySub(sub) {
 function filterByTag(tag) {
   MatState.tag = (MatState.tag === tag) ? '' : tag;                // 相同标签再点一次 = 取消
   MatState.page = 1;
-  pageMaterials();
+  renderMatResults();                                              // 标签栏在结果区里，只刷新结果区
 }
 
 /* 按封装筛选 */
@@ -430,7 +517,7 @@ function openMaterialForm(id) {
       '<div class="form-row">' +
         (m
           ? '<div class="form-item"><label>库存数量</label><input class="input" type="number" value="' + m.stock + '" readonly /><div class="form-hint">只能通过出入库修改</div></div>'
-          : '<div class="form-item"><label>库存数量 <span class="req">*</span></label><input class="input" name="stock" type="number" min="0" step="1" value="0" placeholder="0" /></div>') +
+          : '<div class="form-item"><label>库存数量 <span class="req">*</span></label><input class="input" name="stock" type="number" min="1" step="1" value="" placeholder="请填写，如：10" required /><div class="form-hint">最少填 1，不能小于 1</div></div>') +
         /* 预警线：管理员可改；普通成员也保留输入框但禁用，数字在框内、小字提示在框下（与管理员同构） */
         (isAdminNow() ?
           '<div class="form-item"><label>库存预警线（低于此数标红提醒）</label><input class="input" name="minStock" type="number" min="0" step="1" value="' + (m ? (m.minStock || 0) : 5) + '" /><div class="form-hint">新增默认 5，系统会按用量自动微调</div></div>' :
@@ -795,18 +882,27 @@ function mfPhotoRemove(idx) {
   renderMfPhotos();                                                  // 刷新缩略图
 }
 
-/* 渲染照片缩略图（小图 + 右上角删除按钮） */
+/* 渲染照片缩略图（小图点击放大 + 右上角删除按钮） */
 function renderMfPhotos() {
   var box = $('#mf-photos');                                         // 容器
   if (!box) return;                                                  // 表单没打开
   var html = '';                                                     // 输出
   for (var i = 0; i < mfPhotos.length; i++) {                        // 逐张生成
     html += '<div style="position:relative;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--border)">' +
-      '<img src="' + mfPhotos[i] + '" style="width:100%;height:100%;object-fit:cover" />' +          // 缩略图
+      '<img src="' + mfPhotos[i] + '" title="点击查看大图" onclick="mfPhotoPreview(' + i + ')" style="width:100%;height:100%;object-fit:cover;cursor:zoom-in" />' +          // 缩略图（可点击放大）
       '<span onclick="mfPhotoRemove(' + i + ')" style="position:absolute;top:0;right:0;background:rgba(0,0,0,.55);color:#fff;font-size:11px;line-height:16px;width:16px;text-align:center;cursor:pointer;border-radius:0 0 0 6px">×</span>' +  // 删除角标
       '</div>';
   }
   box.innerHTML = html;                                              // 输出
+}
+
+/* 表单内查看大图：只关闭大图弹窗，不影响后面的编辑表单 */
+function mfPhotoPreview(idx) {
+  if (!mfPhotos || !mfPhotos[idx]) return;                           // 图片不存在就不弹
+  openModal('实物照片 ' + (idx + 1) + ' / ' + mfPhotos.length,        // 标题
+    '<img src="' + mfPhotos[idx] + '" style="width:100%;border-radius:10px" />',  // 大图
+    '<button class="btn" onclick="closeModal()">关闭</button>',
+    false, true);                                                    // keepPrev=true：叠在编辑表单上方，关掉后表单还在
 }
 
 /* 保存物料表单（新增或编辑共用） */
@@ -817,6 +913,8 @@ async function saveMaterialForm(e, id) {
   var unit = String(fd.get('unit') || '').trim() || '个';            // 单位（直接输入）
   var name = String(fd.get('name') || '').trim();                   // 物料名（必填）
   if (!name) { toast('请填写物料名称', 'err'); return; }             // 兜底校验
+  var initStock = parseInt(fd.get('stock') || 0, 10) || 0;           // 新增时的初始库存
+  if (!id && !(initStock >= 1)) { toast('请填写库存数量（不能小于 1）', 'err'); return; }  // 新增物料：必填且下限为 1
   /* 组装/更新物料对象 */
   var m;                                                            // 目标物料
   if (id) {                                                         // 编辑模式
@@ -825,7 +923,7 @@ async function saveMaterialForm(e, id) {
     }
     if (!m) { toast('物料不存在', 'err'); return; }                  // 没找到
   } else {                                                          // 新增模式
-    m = { id: uid('mat'), model: '', stock: parseInt(fd.get('stock') || 0, 10) || 0, createdAt: Date.now() };  // 型号字段已并入名称，新物料 model 留空
+    m = { id: uid('mat'), model: '', stock: initStock, createdAt: Date.now() };  // 型号字段已并入名称，新物料 model 留空；初始库存用已校验的值
   }
   m.name = name;                                                    // 逐字段赋值（型号信息直接写进名称，不再单列）
   /* 分类（母/子合并成一个下拉）：值是"母分类"或"母分类/子分类"，拆开存 */
@@ -838,12 +936,6 @@ async function saveMaterialForm(e, id) {
   var slashPos = catPick.indexOf('/');                              // 拆分母分类 / 子分类
   m.cat = (slashPos >= 0 ? catPick.slice(0, slashPos) : catPick).trim();  // 斜杠前 = 母分类
   m.sub = slashPos >= 0 ? catPick.slice(slashPos + 1).trim() : '';  // 斜杠后 = 子分类（没有就空）
-  /* 树里没有这个组合才写入分类树（避免每次保存都盖时间戳，引发无谓的同步） */
-  var catInTree = false;
-  for (var ci = 0; ci < CAT_TREE.length; ci++) {
-    if (CAT_TREE[ci].name === m.cat && (!m.sub || CAT_TREE[ci].subs.indexOf(m.sub) >= 0)) { catInTree = true; break; }
-  }
-  if (!catInTree) ensureCustomCat(m.cat, m.sub);                    // 自定义组合存进分类树，下次下拉里直接有
   m.unit = unit;                                                    // 单位
   m.price = parseFloat(fd.get('price') || 0) || 0;                  // 单价
   /* 预警线只有管理员能改：管理员以表单值为准；普通成员编辑时保持原值、新增给默认值 5 */
@@ -876,6 +968,9 @@ async function saveMaterialForm(e, id) {
   m.photos = mfPhotos.slice(0, 3);                                   // 实物照片（最多 3 张，压缩后约几十 KB 一张）
   m.updatedAt = Date.now();                                          // 更新时间
   delete m._search;                                                  // 清掉内存索引再入库
+  /* 分类（含自定义）先写进分类树并持久化，再保存物料：
+     这样物料库筛选、系统设置 → 分类管理能立刻看到新分类，多端同步也会把它一起传上去 */
+  await ensureCustomCat(m.cat, m.sub);                               // 自定义分类同步进分类树
   await DB.put('materials', m);                                      // 写库
   /* 新增物料：把"初始库存"同时写成一条「库存调整」流水，当作对账的期初锚点。
      为什么必须写：库存对账是靠 records 流水反推出来的（期初值 + 之后每笔增减），
@@ -914,18 +1009,28 @@ async function saveMaterialForm(e, id) {
   refreshCurrentPage();                                              // 刷新当前页（在列表页回列表，在详情页回详情）
 }
 
-/* 把表单里输入的自定义分类写进分类树并持久化（应用启动时会自动加载，"数据管理"页也能维护） */
+/* 把物料用到的分类写进分类树并持久化（应用启动时会自动加载，"系统设置"页也能维护）
+   返回 true 表示分类树有变化并已保存；没有变化就不写库，避免无谓同步 */
 async function ensureCustomCat(cat, sub) {
+  cat = String(cat || '').trim();                                    // 母分类去空格
+  sub = String(sub || '').trim();                                    // 子分类去空格
+  if (!cat) return false;                                            // 没有母分类就不用处理
   var node = null;                                                   // 先找有没有同名母分类节点
   for (var i = 0; i < CAT_TREE.length; i++) {
     if (CAT_TREE[i].name === cat) { node = CAT_TREE[i]; break; }     // 找到
   }
+  var changed = false;                                               // 分类树是否有变化
   if (!node) {                                                       // 没有就新建一个
     CAT_TREE.push({ name: cat, subs: [] });                          // 追加到树尾
     node = CAT_TREE[CAT_TREE.length - 1];                            // 拿到新节点
+    changed = true;                                                  // 标记有变化
   }
-  if (sub && node.subs.indexOf(sub) < 0) node.subs.push(sub);        // 子类不存在就追加
-  await DB.setSetting('categoryTree', CAT_TREE);                     // 持久化到设置表
+  if (sub && node.subs.indexOf(sub) < 0) {                           // 子类不存在就追加
+    node.subs.push(sub);
+    changed = true;                                                  // 标记有变化
+  }
+  if (changed) await DB.setSetting('categoryTree', CAT_TREE);        // 有变化才持久化到设置表
+  return changed;                                                    // 返回是否发生了改动
 }
 
 /* ==================== 5. 物料详情页 ==================== */

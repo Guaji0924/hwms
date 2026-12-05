@@ -117,9 +117,12 @@ var Reconcile = {
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
       var anchorId = 'anchor-' + m.id;                           // 固定编号
-      var exist = await DB.get('records', anchorId);             // 已经补过就跳过
-      if (exist) continue;
+      var exist = await DB.get('records', anchorId);             // 已经补过就跳过（注意：这里可能取到回收站里的墓碑）
+      /* 只有"有效锚点"才跳过：已删除（墓碑）或被撤回的旧锚点都算无效，
+         否则会一直显示缺少锚点、点按钮却补 0 条 */
+      if (exist && !exist.deleted && !exist.revoked && exist.type === 'adjust') continue;
       var now = Date.now();                                      // 同一个时间戳
+      if (exist) anchorId = 'anchor-' + m.id + '-' + now;        // 旧锚点已失效：换新编号重建，避免和撤回记录冲突
       await DB.put('records', {
         id: anchorId,                                            // 固定编号（多端不会重复补）
         materialId: m.id,                                        // 所属物料
