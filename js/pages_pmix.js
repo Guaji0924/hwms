@@ -19,7 +19,8 @@ var PMX = {
   need: '',              // 原始需求
   chat: [],              // AI 问答
   claimed: false,        // 普通成员本次/历史是否已出库（只决定"导出取件清单"是否开放；AI 问答对所有成员开放）
-  returnTo: 'home'       // plan 视图返回目标 home | history
+  returnTo: 'home',      // plan 视图返回目标 home | history
+  _nameEditFrom: ''      // 项目名称输入框获得焦点时的旧名字（改名后用来同步查找历史和物料标签）
 };
 
 /* 入口（路由调用） */
@@ -27,6 +28,7 @@ async function pageProjectMix() {
   PMX.view = 'home';
   PMX.plans = []; PMX.plan = null; PMX.planIdx = 0; PMX.copies = 1;
   PMX.chat = []; PMX.claimed = false; PMX.projId = ''; PMX.altSuggest = null;
+  PMX._nameEditFrom = '';                                      // 清掉上个项目留下的改名基准
   await pmxRenderHome();
 }
 
@@ -69,7 +71,7 @@ function pmxRunLocal() {
   if (!text) { toast('请先输入你想做什么', 'warn'); return; }
   var result = localRecipeMatch(text);
   if (result.note) toast(result.note, 'info');
-  PMX.source = 'ai'; PMX.need = text; PMX.name = text.slice(0, 20);
+  PMX.source = 'ai'; PMX.need = text; PMX.name = text.slice(0, 20); PMX._nameEditFrom = PMX.name;
   PMX.plans = []; PMX.planIdx = 0; PMX.plan = result; PMX.chat = []; PMX.claimed = false; PMX.projId = '';
   pmxRenderPlan();
 }
@@ -121,7 +123,7 @@ async function pmxRunAI() {
       PMX.plans.push(p);
     }
     if (!PMX.plans.length) throw new Error('AI 没有给出任何方案');
-    PMX.source = 'ai'; PMX.need = text; PMX.name = text.slice(0, 20);
+    PMX.source = 'ai'; PMX.need = text; PMX.name = text.slice(0, 20); PMX._nameEditFrom = PMX.name;
     PMX.planIdx = 0; PMX.plan = PMX.plans[0]; PMX.claimed = false; PMX.projId = '';
     /* 首轮问答：结果卡片一打开就有（用户初始问题 + AI 各方案物料与实现讲解），后续追问在此基础上带记忆 */
     var initQ = '我想做一个项目：' + text + '。你看看以物料库里面的物料能怎么选来做，多给几个方案，告诉我选物料库里面哪些物料，并以这些物料具体讲一下这个项目怎么实现，包括电路连接、代码编写。';
@@ -309,7 +311,7 @@ async function pmxRenderPlan() {
                 + '</div>'
               : '') +
           '</div>' +
-          '<div style="margin-top:8px"><input class="input" id="pmx-name" maxlength="40" style="width:100%" value="' + escapeHtml(PMX.name) + '" oninput="PMX.name=this.value" /></div>' +
+          '<div style="margin-top:8px"><input class="input" id="pmx-name" maxlength="40" style="width:100%" value="' + escapeHtml(PMX.name) + '" oninput="PMX.name=this.value" onfocus="PMX._nameEditFrom=PMX.name" onchange="pmxNameChanged()" /></div>' +
           '<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-top:auto;padding-top:12px">' +
             '<div style="display:flex;align-items:center;gap:12px"><label style="font-size:13px;color:var(--text-sub);margin:0">可见范围</label><div class="radio-group">' +
             '<span class="radio-chip' + (PMX.visibility === 'public' ? ' on' : '') + '" data-v="public" onclick="pmxVisPick(this)">公开</span>' +
@@ -744,7 +746,7 @@ function pmxBuildPlanFromGrid(grid, headIdx, map, fileName) {
   if (!needs.length) { toast('BOM 里没有数据行', 'err'); return; }
   var plan = buildPlanFromNeeds('', needs, '嘉立创 BOM', true);
   var defaultName = String(fileName || '').replace(/\.(csv|txt|xlsx|xls)$/i, '') || '嘉立创项目';
-  PMX.source = 'bom'; PMX.need = defaultName; PMX.name = defaultName;
+  PMX.source = 'bom'; PMX.need = defaultName; PMX.name = defaultName; PMX._nameEditFrom = defaultName;
   PMX.plans = []; PMX.planIdx = 0; PMX.plan = plan; PMX.copies = 1;
   PMX.chat = []; PMX.claimed = false; PMX.projId = ''; PMX.visibility = 'public';
   PMX.operator = Auth.user ? Auth.user.username : '';  // 记录创建者（BOM 导入时为当前登录用户）
@@ -1947,16 +1949,84 @@ async function pmixAltSaveHistory(missing, sugs, scope) {
       operator: (Auth.user ? Auth.user.username : '') || '',
       project: PMX.name || '',
       need: PMX.name || PMX.need || '',
+      projId: PMX.projId || '',                     // 已保存项目记下 id：之后改名/重开也能认出来
       scope: scope || (sugs || []).length,          // 本次实际查找的种数（勾选了几个）
       missing: missing.map(function (ms) { return { kw: ms.kw, name: ms.name, detail: ms.detail, n: ms.n, adopted: !!ms.adopted, f: pmxBomSnap(ms._f), raw: pmxBomRawOf(ms) }; }),
       sugs: sugs || []
     });
   } catch (e) { /* 历史不影响主流程 */ }
 }
+/* 判断一条历史记录的旧项目名是否就是当前项目（兼容：导入时的默认名 = 需求前 20 字 / BOM 文件名） */
+function pmxHistNameIsCurrent(n) {
+  n = String(n || '').trim();
+  if (!n) return false;
+  if (n === PMX.name) return true;                                     // 和当前项目名一致
+  var need = String(PMX.need || '').trim();
+  if (need && (n === need || (n.length >= 10 && need.indexOf(n) === 0))) return true;  // 旧默认名是需求文本的前缀（AI 名称取前 20 字；过短的名字不参与前缀匹配，避免误并）
+  return false;
+}
+/* 把本项目的查找历史统一成当前项目名，并把出库时写进物料标签的旧项目名一起替换 */
+async function pmxSyncAltHistoryProject(oldHint) {
+  var newName = String(PMX.name || '').trim();
+  if (!newName) return;
+  var projId = PMX.projId || '';
+  oldHint = String(oldHint || '').trim();
+  var oldNames = {};                                                   // 记录里出现过的旧项目名
+  try {
+    var rows = await DB.all('pmix_alt_history');
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r.kind === 'recog') continue;                                // 识别历史不归这里管
+      var same = (projId && r.projId === projId) ||                    // 同一个已保存项目
+        (oldHint && (r.project === oldHint || r.need === oldHint)) ||  // 刚改掉的名字
+        pmxHistNameIsCurrent(r.project) || pmxHistNameIsCurrent(r.need);
+      if (!same) continue;
+      if (r.project && r.project !== newName) oldNames[r.project] = 1; // 收集旧名，下面改物料标签
+      if (r.need && r.need !== newName) oldNames[r.need] = 1;
+      if (r.project === newName && r.need === newName && (!projId || r.projId === projId)) continue;  // 已经是新名字：不用写库
+      r.project = newName; r.need = newName;
+      if (projId) r.projId = projId;
+      await DB.put('pmix_alt_history', r);                             // 写回改名后的记录
+    }
+  } catch (e) { /* 历史同步失败不影响主流程 */ }
+  if (oldHint && oldHint !== newName) oldNames[oldHint] = 1;
+  var olds = [];
+  for (var k in oldNames) { if (k && k !== newName) olds.push(k); }
+  if (!olds.length) return;
+  /* 物料标签：出库时会把项目名写进物料标签，改名后一起替换（新名字已存在则去重） */
+  var changed = false;
+  for (var j = 0; j < State.materials.length; j++) {
+    var m = State.materials[j];
+    if (!m.tags || !m.tags.length) continue;
+    var hit = false, tags = [];
+    for (var t = 0; t < m.tags.length; t++) {
+      var tg = m.tags[t];
+      if (olds.indexOf(tg) >= 0) { tg = newName; hit = true; }         // 旧项目名标签 → 新项目名
+      if (tags.indexOf(tg) < 0) tags.push(tg);
+    }
+    if (!hit) continue;
+    m.tags = tags;
+    await DB.put('materials', m);
+    changed = true;
+  }
+  if (changed) await State.refreshMaterials();
+}
+/* 项目名称输入框改完（失焦/回车）后调用：同步历史与物料标签 */
+async function pmxNameChanged() {
+  var oldName = PMX._nameEditFrom || '';
+  PMX.name = String(PMX.name || '').trim();
+  if (!PMX.name) return;
+  if (oldName === PMX.name) return;                                    // 名字没变
+  await pmxSyncAltHistoryProject(oldName);
+  PMX._nameEditFrom = PMX.name;
+  var inp = $('#pmx-name');
+  if (inp && inp.value !== PMX.name) inp.value = PMX.name;             // 去掉首尾空格后回填
+}
 /* 历史列表（顺手清掉超过 24 小时的） */
 async function pmixAltShowHistory() {
   if (!$('.modal-mask')) openModal('查找历史', '<div class="empty">加载中…</div>', '<button class="btn btn-primary" onclick="closeModal()">关闭</button>', true);  // 没有弹窗时自己开一个
   PMX._altHistId = null;                                                           // 回到历史列表：退出明细视图
+  await pmxSyncAltHistoryProject('');                                              // 先把旧默认名的记录归到当前项目（改项目名之后也能对上）
   var all = await DB.all('pmix_alt_history');
   all = all.filter(function (r) { return r.kind !== 'recog'; });                    // 识别历史独立、永久，不在此显示/清理
   var cutoff = Date.now() - 24 * 3600 * 1000;
@@ -1965,21 +2035,24 @@ async function pmixAltShowHistory() {
     if ((all[i].at || 0) >= cutoff) keep.push(all[i]); else oldIds.push(all[i].id);
   }
   for (var d = 0; d < oldIds.length; d++) { await DB.del('pmix_alt_history', oldIds[d]); }
+  /* 只显示当前项目的记录（项目名已在上面统一过；已保存的项目再叠加 projId 匹配） */
+  var projId = PMX.projId || '', projName = PMX.name || '';
+  if (projName) {
+    keep = keep.filter(function (r) {
+      return (projId && r.projId === projId) || r.project === projName || r.need === projName;
+    });
+  }
   keep.sort(function (a, b) { return b.at - a.at; });
-  /* 不再按项目名过滤：改了项目名之后旧记录也要能看到，否则看起来像"被覆盖" */
-  var curProj = PMX.name || '';
-  var html = '<div style="margin-bottom:10px"><b>' + ICONS.history + ' 查找历史（近 24 小时，' + keep.length + ' 条）</b></div>';
-  if (!keep.length) html += '<div class="empty">近 24 小时还没有查找记录</div>';
+  var html = '<div style="margin-bottom:10px"><b>' + ICONS.history + ' 查找历史（本项目 · 近 24 小时，' + keep.length + ' 条）</b></div>';
+  if (!keep.length) html += '<div class="empty">本项目近 24 小时还没有查找记录</div>';
   else {
     for (var k = 0; k < keep.length; k++) {
       var r = keep[k];
       var dt = pmixFmtTime(r.at);
       var scope = r.scope || (r.sugs || []).length;                                // 本次查找了几种（旧记录没有 scope 字段时按建议数兜底）
-      var other = curProj && (r.project || '') !== curProj;                        // 是否其他项目的记录
       html += '<div class="ai-plan-item" style="display:flex;gap:10px;align-items:center;padding:8px 10px">' +
         '<div style="flex:1;min-width:0">' +
-          '<div style="font-weight:600;font-size:13.5px">' + escapeHtml(r.need || '未命名') +
-            (other ? '<span class="badge badge-gray" style="margin-left:6px">其他项目</span>' : '') + '</div>' +
+          '<div style="font-weight:600;font-size:13.5px">' + escapeHtml(r.need || '未命名') + '</div>' +
           '<div style="font-size:12px;color:var(--text-sub)">' + dt + ' · ' + escapeHtml(r.operator || '') + ' · 查找 ' + scope + ' 种 · 建议 ' + (r.sugs || []).length + ' 条</div>' +
         '</div>' +
         '<button class="btn btn-sm btn-outline" onclick="pmixAltShowDetail(\'' + r.id + '\')">查看</button>' +
@@ -2230,7 +2303,10 @@ async function pmxUpsert() {
   var name = ($('#pmx-name') ? $('#pmx-name').value : PMX.name) || '';
   name = name.trim();
   if (!name) { toast('请填写项目名称', 'err'); return null; }
+  var oldEditName = PMX._nameEditFrom || '';
   PMX.name = name;
+  if (oldEditName && oldEditName !== name) await pmxSyncAltHistoryProject(oldEditName);   // 改名：同步历史与物料标签
+  PMX._nameEditFrom = name;
   var proj = PMX.projId ? await DB.get('ai_projects', PMX.projId) : null;
   var serPlans;
   if (PMX.plans.length) {
@@ -2277,7 +2353,10 @@ async function pmxClaim() {
   var name = ($('#pmx-name') ? $('#pmx-name').value : PMX.name) || '';
   name = name.trim();
   if (!name) { toast('请填写项目名称', 'err'); return; }
+  var oldEditName = PMX._nameEditFrom || '';
   PMX.name = name;
+  if (oldEditName && oldEditName !== name) await pmxSyncAltHistoryProject(oldEditName);   // 改名：同步历史与物料标签
+  PMX._nameEditFrom = name;
   var chks = document.querySelectorAll('.pmx-chk');
   var list = [];
   for (var i = 0; i < chks.length; i++) {
@@ -2526,6 +2605,7 @@ async function pmxOpenProject(id) {
   var proj = await DB.get('ai_projects', id);
   if (!proj) { toast('项目不存在', 'err'); return; }
   PMX.projId = proj.id; PMX.name = proj.name; PMX.source = proj.source; PMX.need = proj.need || '';
+  PMX._nameEditFrom = PMX.name;                                                   // 记住载入时的项目名，之后改名可同步历史
   PMX.operator = proj.operator; PMX.visibility = proj.visibility; PMX.chat = proj.chat || [];
   PMX.corr = proj.corr || [];
   var bom = proj.bom || {};  // 恢复 BOM 原表快照（供手动/AI更正功能使用）
