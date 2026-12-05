@@ -17,7 +17,7 @@
    版本升级：程序文件有改动时，把下面的构建序号 +1（如 b8 → b9）即可强制刷新缓存。
    ============================================================ */
 
-var CACHE = 'hwms-v1.0-b60';                     // 缓存名 = 版本号(v1.0) + 构建序号；改了前端文件就把序号 +1（b59 → b60），老设备才会拉新文件
+var CACHE = 'hwms-v1.0-b61';                     // 缓存名 = 版本号(v1.0) + 构建序号；改了前端文件就把序号 +1（b60 → b61），老设备才会拉新文件
 
 /* 预缓存的应用外壳文件清单。
    注意：这里**故意不写 './index.html'** ——
@@ -26,20 +26,20 @@ var CACHE = 'hwms-v1.0-b60';                     // 缓存名 = 版本号(v1.0) 
    用 './' 就够了：它返回的就是 index.html。 */
 var SHELL = [
   './',
-  './style.css?v=60',
+  './style.css?v=61',
   './manifest.json',
   './assets/logo.png',
-  './js/core.js?v=60',
-  './js/data.js?v=60',
-  './js/main.js?v=60',
-  './js/pages_main.js?v=60',
-  './js/pages_stats.js?v=60',
-  './js/pages_admin.js?v=60',
-  './js/pages_ai.js?v=60',
-  './js/pages_pmix.js?v=60',                     // 项目配料（AI 配料 / 嘉立创 BOM 导入与更正 / 历史项目）——漏了会离线打不开
-  './js/pages_manual.js?v=60',
-  './js/reconcile.js?v=60',                      // 库存对账（流水推算 / 期初锚点 / 超卖修正）——漏了会离线点不动对账按钮
-  './js/sync.js?v=60',
+  './js/core.js?v=61',
+  './js/data.js?v=61',
+  './js/main.js?v=61',
+  './js/pages_main.js?v=61',
+  './js/pages_stats.js?v=61',
+  './js/pages_admin.js?v=61',
+  './js/pages_ai.js?v=61',
+  './js/pages_pmix.js?v=61',                     // 项目配料（AI 配料 / 嘉立创 BOM 导入与更正 / 历史项目）——漏了会离线打不开
+  './js/pages_manual.js?v=61',
+  './js/reconcile.js?v=61',                      // 库存对账（流水推算 / 期初锚点 / 超卖修正）——漏了会离线点不动对账按钮
+  './js/sync.js?v=61',
   './js/lib/xlsx.full.min.js',                   // 本地 SheetJS：离线解析 xlsx BOM——漏了会离线导不了 BOM
   './icons/icon-192.png',
   './icons/icon-512.png'

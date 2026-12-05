@@ -1757,7 +1757,7 @@ async function pmxFindAlt(selIds) {
   var resolved = [];
   for (var ri = 0; ri < missInfo.length; ri++) { if (byMi[ri]) resolved.push(byMi[ri]); }   // 按缺料原顺序输出
   PMX._lastAltSugs = resolved;                 // 记住本次建议，供"返回建议"与历史查看用
-  await pmixAltSaveHistory(pending.map(function (x) { return x.ms; }), resolved);   // 写入查找历史（保留一天，含完整字段快照）
+  await pmixAltSaveHistory(pending.map(function (x) { return x.ms; }), resolved, chosen.length);   // 写入查找历史（保留一天，含完整字段快照与本次查找种数）
   await pmxAltLogChat(missInfo, pending, resolved);   // 同步记入项目 AI 问答（用户提问 + 建议清单），保存项目后长期保留
   PMX._altOpen = {};                           // 重置展开状态（默认全部展开，点标题可折叠）
   var mf = $('.modal-foot');
@@ -1940,13 +1940,14 @@ function pmxAltCompat(ms, m) {
  * AI 查找替代历史（近 24 小时，仿图片识别历史）
  * ============================================================ */
 /* 保存一条查找历史（当时缺失项 + AI 建议 + 时间 + 操作人；含完整字段快照，退出后仍可查看） */
-async function pmixAltSaveHistory(missing, sugs) {
+async function pmixAltSaveHistory(missing, sugs, scope) {
   try {
     await DB.put('pmix_alt_history', {
       id: uid('pah'), at: Date.now(),
       operator: (Auth.user ? Auth.user.username : '') || '',
       project: PMX.name || '',
       need: PMX.name || PMX.need || '',
+      scope: scope || (sugs || []).length,          // 本次实际查找的种数（勾选了几个）
       missing: missing.map(function (ms) { return { kw: ms.kw, name: ms.name, detail: ms.detail, n: ms.n, adopted: !!ms.adopted, f: pmxBomSnap(ms._f), raw: pmxBomRawOf(ms) }; }),
       sugs: sugs || []
     });
@@ -1958,25 +1959,28 @@ async function pmixAltShowHistory() {
   PMX._altHistId = null;                                                           // 回到历史列表：退出明细视图
   var all = await DB.all('pmix_alt_history');
   all = all.filter(function (r) { return r.kind !== 'recog'; });                    // 识别历史独立、永久，不在此显示/清理
-  var proj = PMX.name || '';
-  if (proj) all = all.filter(function (r) { return (r.project || '') === proj; });   // 只显示当前项目的历史
   var cutoff = Date.now() - 24 * 3600 * 1000;
   var keep = [], oldIds = [];
-  for (var i = 0; i < all.length; i++) {
+  for (var i = 0; i < all.length; i++) {                                           // 清理按全部记录做，避免其他项目的记录永远不清理
     if ((all[i].at || 0) >= cutoff) keep.push(all[i]); else oldIds.push(all[i].id);
   }
   for (var d = 0; d < oldIds.length; d++) { await DB.del('pmix_alt_history', oldIds[d]); }
   keep.sort(function (a, b) { return b.at - a.at; });
+  /* 不再按项目名过滤：改了项目名之后旧记录也要能看到，否则看起来像"被覆盖" */
+  var curProj = PMX.name || '';
   var html = '<div style="margin-bottom:10px"><b>' + ICONS.history + ' 查找历史（近 24 小时，' + keep.length + ' 条）</b></div>';
   if (!keep.length) html += '<div class="empty">近 24 小时还没有查找记录</div>';
   else {
     for (var k = 0; k < keep.length; k++) {
       var r = keep[k];
       var dt = pmixFmtTime(r.at);
+      var scope = r.scope || (r.sugs || []).length;                                // 本次查找了几种（旧记录没有 scope 字段时按建议数兜底）
+      var other = curProj && (r.project || '') !== curProj;                        // 是否其他项目的记录
       html += '<div class="ai-plan-item" style="display:flex;gap:10px;align-items:center;padding:8px 10px">' +
         '<div style="flex:1;min-width:0">' +
-          '<div style="font-weight:600;font-size:13.5px">' + escapeHtml(r.need || '未命名') + '</div>' +
-          '<div style="font-size:12px;color:var(--text-sub)">' + dt + ' · ' + escapeHtml(r.operator || '') + ' · 缺失 ' + (r.missing || []).length + ' 种 · 建议 ' + (r.sugs || []).length + ' 条</div>' +
+          '<div style="font-weight:600;font-size:13.5px">' + escapeHtml(r.need || '未命名') +
+            (other ? '<span class="badge badge-gray" style="margin-left:6px">其他项目</span>' : '') + '</div>' +
+          '<div style="font-size:12px;color:var(--text-sub)">' + dt + ' · ' + escapeHtml(r.operator || '') + ' · 查找 ' + scope + ' 种 · 建议 ' + (r.sugs || []).length + ' 条</div>' +
         '</div>' +
         '<button class="btn btn-sm btn-outline" onclick="pmixAltShowDetail(\'' + r.id + '\')">查看</button>' +
       '</div>';
@@ -2061,7 +2065,7 @@ async function pmixAltShowDetail(id) {
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">' +
     '<b>' + ICONS.history + ' ' + escapeHtml(rec.need || '') + '</b>' +
     '<button class="btn btn-sm btn-outline" onclick="pmixAltShowHistory()">返回历史</button></div>' +
-    '<div style="font-size:12.5px;color:var(--text-sub);margin-bottom:8px">' + pmixFmtTime(rec.at) + ' · ' + escapeHtml(rec.operator || '') + ' · 缺失 ' + (rec.missing || []).length + ' 种</div>';
+    '<div style="font-size:12.5px;color:var(--text-sub);margin-bottom:8px">' + pmixFmtTime(rec.at) + ' · ' + escapeHtml(rec.operator || '') + ' · 查找 ' + (rec.scope || sugs.length) + ' 种 · 建议 ' + sugs.length + ' 条' + (rec.project ? ' · 项目：' + escapeHtml(rec.project) : '') + '</div>';
   if (!sugs.length) html += '<div class="empty">这条记录没有建议</div>';
   else html += '<div class="pmx-alt-list">' + sugs.map(function (sg, s) { return pmxAltSugRow(sg, s, 'hist'); }).join('') + '</div>';
   var mb = $('.modal-body');
